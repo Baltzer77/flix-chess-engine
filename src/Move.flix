@@ -43,35 +43,92 @@ def rankToString(rank: Int32): String = {
     }
 }
 
+def stringToPosition(s: String): Result[String, Position] = {
+    if (String.length(s) != 2) {
+        Err("Position string must be 2 characters long")
+    } else {
+        let fileChar = String.charAt(0, s);
+        let rankChar = String.charAt(1, s);
+        let file = match fileChar {
+            case 'a' => 0
+            case 'b' => 1
+            case 'c' => 2
+            case 'd' => 3
+            case 'e' => 4
+            case 'f' => 5
+            case 'g' => 6
+            case 'h' => 7
+            case _ => -1
+        };
+        let rank = match rankChar {
+            case '1' => 0
+            case '2' => 1
+            case '3' => 2
+            case '4' => 3
+            case '5' => 4
+            case '6' => 5
+            case '7' => 6
+            case '8' => 7
+            case _ => -1
+        };
+        if ((file >= 0) and (rank >= 0)) {
+            Ok({file = file, rank = rank})
+        } else {
+            Err("Invalid position string")
+        }
+    }
+}
+
+def positionEq(pos1: Position, pos2: Position): Bool = {
+    (pos1#file == pos2#file) and (pos1#rank == pos2#rank)
+}
+
 def positionToString(pos: Position): String = {
     "${fileToString(pos#file)}${rankToString(pos#rank)}"
 }
 
-enum CastleVariant {
+enum CastleVariant with Eq{
     case Long
     case Short
 }
 
-enum MoveType {
+enum MoveType{
     case Move(Movement)
-    case DoubleMove(Movement)
-    case Capture(Movement, Piece.Kind)
-    case Promotion(MoveType, Piece.Kind)
+    case Capture(Movement, Piece)
+    case Promotion(MoveType, Piece.Kind) // the pawns first move number
     case Castle(CastleVariant)
     case EnPassant(Movement, Position)
+}
+
+instance Eq[MoveType] {
+    pub def eq(m1: MoveType, m2: MoveType): Bool = {
+        match (m1, m2) {
+            case (MoveType.Move(mv1), MoveType.Move(mv2)) =>
+                positionEq(mv1#prev, mv2#prev) and positionEq(mv1#end, mv2#end)
+            case (MoveType.Capture(mv1, p1), MoveType.Capture(mv2, p2)) =>
+                positionEq(mv1#prev, mv2#prev) and positionEq(mv1#end, mv2#end) and (p1 == p2)
+            case (MoveType.Promotion(mv1, k1), MoveType.Promotion(mv2, k2)) =>
+                (mv1 == mv2) and (k1 == k2)
+            case (MoveType.Castle(v1), MoveType.Castle(v2)) =>
+                v1 == v2
+            case (MoveType.EnPassant(mv1, pos1), MoveType.EnPassant(mv2, pos2)) =>
+                positionEq(mv1#prev, mv2#prev) and positionEq(mv1#end, mv2#end) and positionEq(pos1, pos2)
+            case _ => false
+        }
+    }
 }
 
 pub mod Move {
     def addDirection(pos: Position, dir: Direction): Position =
         {file =  pos#file + dir#fileDir, rank = pos#rank + dir#rankDir}
 
-    def moveDirection(color: Piece.Color, start: Position, dir: Direction): List[Position] \ Board = {
+    def moveDirection(color: Color, start: Position, dir: Direction): List[Position] \ Board = {
         def aux(cur: Position, acc: List[Position]): List[Position] = {
             if (not Board.onBoard(cur)) acc
             else
             match Board.pieceAt(cur) {
                 case None => aux(addDirection(cur, dir), cur :: acc)
-                case Some(Piece.Piece(c, _)) =>
+                case Some(Piece.Piece(c, _, _)) =>
                     if (c != color) (cur :: acc) else acc
             }
         };
@@ -79,7 +136,7 @@ pub mod Move {
         |> List.reverse
     }
 
-    def getOrtho(color: Piece.Color, start: Position): List[Position] \ Board = {
+    def getOrtho(color: Color, start: Position): List[Position] \ Board = {
         let up = moveDirection(color, start, {fileDir = 0, rankDir = 1});
         let down = moveDirection(color, start, {fileDir = 0, rankDir = -1});
         let left = moveDirection(color, start, {fileDir = -1, rankDir = 0});
@@ -87,7 +144,7 @@ pub mod Move {
         up ++ down ++ left ++ right
     }
 
-    def getDiag(color: Piece.Color, start: Position): List[Position] \ Board = {
+    def getDiag(color: Color, start: Position): List[Position] \ Board = {
         let upLeft = moveDirection(color, start, {fileDir = -1, rankDir = 1});
         let upRight = moveDirection(color, start, {fileDir = 1, rankDir = 1});
         let downLeft = moveDirection(color, start, {fileDir = -1, rankDir = -1});
@@ -95,23 +152,22 @@ pub mod Move {
         upLeft ++ upRight ++ downLeft ++ downRight
     }
 
-    def pawn(color: Piece.Color, start: Position, hasMoved: Bool): List[MoveType] \ Board = {
-        use Piece.Color;
+    def pawn(color: Color, start: Position, firstMove: Int32): List[MoveType] \ Board = {
         let forwardDir = match color {
-            case Color.White => -1
-            case Color.Black => 1
+            case Color.White => 1
+            case Color.Black => -1
         };
         let oneStep = addDirection(start, {fileDir = 0, rankDir = forwardDir});
         let twoStep = addDirection(start, {fileDir = 0, rankDir = 2 * forwardDir});
         // check for forward moves
         let forwardMoves =
             match Board.pieceAt(oneStep) {
-                case None if Board.onBoard(oneStep) => Nil
-                case None if not hasMoved => 
+                case None if not Board.onBoard(oneStep) => Nil
+                case None if firstMove == -1 => // hasn't moved yet
                     match Board.pieceAt(twoStep) {
                         case None => List#{
                             MoveType.Move({prev = start, end = oneStep}),
-                            MoveType.DoubleMove({prev = start, end = twoStep})
+                            MoveType.Move({prev = start, end = twoStep})
                         }
                         case Some(_) => List#{MoveType.Move({prev = start, end = oneStep})}
                     }
@@ -127,8 +183,8 @@ pub mod Move {
         } |>
         List.foldLeft((acc, pos) -> {
             match Board.pieceAt(pos) {
-                case Some(Piece.Piece(c, k)) if c != color =>
-                    MoveType.Capture({prev = start, end = pos}, k) :: acc
+                case Some(Piece.Piece(c, k, fm)) if c != color =>
+                    MoveType.Capture({prev = start, end = pos}, Piece.Piece(c, k, fm)) :: acc
                 case _ => acc
             }
         }, Nil);
@@ -137,22 +193,29 @@ pub mod Move {
             addDirection(start, {fileDir = -1, rankDir = 0}),
             addDirection(start, {fileDir = 1, rankDir = 0})
         } |>
-        List.filter(pos -> {
-            match Board.pieceAt(pos) {
-                case None => false
-                case Some(Piece.Piece(c, Piece.Kind.Pawn({movedTwo | _}))) => 
-                    movedTwo == Board.getMoveNumber() and c != color
-                case _ => false
-            }}) |>
-        List.map(piecePosition -> 
-            MoveType.EnPassant(
-                {
-                    prev = start,
-                    end = addDirection(piecePosition, {fileDir = 0, rankDir = forwardDir})
-                }, 
-                piecePosition
-            )
-        );
+        List.foldLeft((acc, pos) -> {
+            let finalPos = addDirection(pos, {fileDir = 0, rankDir = forwardDir});
+            let canEnpassent = match Board.pieceAt(pos) {
+                case Some(Piece.Piece(c, Piece.Kind.Pawn, {firstMove = fm})) => 
+                    (c != color) and (fm == Board.getMoveNo() - 1) and {
+                    // check if last move was a two step pawn move to this position
+                    match Board.getPrevMove() {
+                        case Some(MoveType.Move({prev, end})) =>
+                            positionEq(end, pos) and (end#rank - prev#rank == (-2 * forwardDir))
+                        case _ => false
+                    }
+                }
+                case _ => false 
+            };
+            match Board.pieceAt(finalPos) {
+                case None if canEnpassent =>
+                    MoveType.EnPassant(
+                        {prev = start, end = finalPos}, 
+                        pos
+                    ) :: acc
+                case _ => acc
+            }
+            }, Nil);
 
         let promotionMoves = forwardMoves ++ attackMoves |>
         List.filter(move -> match move {
@@ -165,7 +228,7 @@ pub mod Move {
         }) |>  List.map(move -> MoveType.Promotion(move)) |>
         List.map(move -> List#{
             move(Piece.Kind.Queen),
-            move(Piece.Kind.Rook({hasMoved = true})),
+            move(Piece.Kind.Rook),
             move(Piece.Kind.Bishop),
             move(Piece.Kind.Knight)
         }) |> List.flatten;
@@ -173,7 +236,35 @@ pub mod Move {
         forwardMoves ++ attackMoves ++ enpassantMoves ++ promotionMoves
     }
 
-    def king(color: Piece.Color, start: Position, _hasMoved: Bool): List[MoveType] \ Board = {
+    def positionsToMoves(color: Color, start: Position, positions: List[Position]) : List[MoveType] \ Board = {
+        positions |>
+        List.foldLeft((acc, pos) -> {
+            match Board.pieceAt(pos) {
+                case None => MoveType.Move({prev = start, end = pos}) :: acc
+                case Some(Piece.Piece(c, k, fm)) if c != color =>
+                    MoveType.Capture({prev = start, end = pos}, Piece.Piece(c, k, fm)) :: acc
+                case _ => acc
+            }
+        }, Nil)
+    }
+
+    def knight(color: Color, start: Position): List[MoveType] \ Board = {
+        List#{ // knight moves
+            {fileDir = 1, rankDir = 2},
+            {fileDir = 2, rankDir = 1},
+            {fileDir = -1, rankDir = 2},
+            {fileDir = -2, rankDir = 1},
+            {fileDir = 1, rankDir = -2},
+            {fileDir = 2, rankDir = -1},
+            {fileDir = -1, rankDir = -2},
+            {fileDir = -2, rankDir = -1}
+        } |>
+        List.map(dir -> addDirection(start, dir)) |>
+        List.filter(pos -> Board.onBoard(pos)) |>
+        positionsToMoves(color, start)
+    }
+
+    def king(color: Color, start: Position, _hasMoved: Bool): List[MoveType] \ Board = {
         // normal king moves
         let normalMoves = List#{
             {fileDir = -1, rankDir = -1},
@@ -187,61 +278,39 @@ pub mod Move {
         } |>
         List.map(dir -> addDirection(start, dir)) |>
         List.filter(pos -> Board.onBoard(pos)) |>
-        List.filter(pos -> {
-            match Board.pieceAt(pos) {
-                case None => true
-                case Some(Piece.Piece(otherC, _)) => otherC != color
-            }
-        }) |>
-        List.map(endPos -> MoveType.Move({prev = start, end = endPos}));
+        positionsToMoves(color, start);
         // castling moves ignored for now
         normalMoves
     }
+
 
     pub def findMoves(position: Position): List[MoveType] \ Board = {
         use Piece.Kind;
         let pieceOpt = Board.pieceAt(position);
         match pieceOpt {
             case None => Nil
-            case Some(Piece.Piece(c, k)) =>   
+            case Some(Piece.Piece(c, k, {firstMove})) =>   
                 match k {
-                    case Kind.Pawn({hasMoved, movedTwo = _}) =>
-                        pawn(c, position, hasMoved)
-                    case Kind.Rook(_) =>
-                        getOrtho(c, position) |>
-                        List.map(endPos -> MoveType.Move({prev = position, end = endPos}))
+                    case Kind.Pawn =>
+                        pawn(c, position, firstMove)
                     case Kind.Knight =>
-                        List#{ // knight moves
-                            {fileDir = 1, rankDir = 2},
-                            {fileDir = 2, rankDir = 1},
-                            {fileDir = -1, rankDir = 2},
-                            {fileDir = -2, rankDir = 1},
-                            {fileDir = 1, rankDir = -2},
-                            {fileDir = 2, rankDir = -1},
-                            {fileDir = -1, rankDir = -2},
-                            {fileDir = -2, rankDir = -1}
-                        } |>
-                        List.map(dir -> addDirection(position, dir)) |>
-                        List.filter(pos -> Board.onBoard(pos)) |>
-                        List.filter(pos -> {
-                            match Board.pieceAt(pos) {
-                                case None => true
-                                case Some(Piece.Piece(otherC, _)) => otherC != c
-                            }
-                        }) |>
-                        List.map(endPos -> MoveType.Move({prev = position, end = endPos}))                  
+                        knight(c, position)
+                    case Kind.Rook =>
+                        getOrtho(c, position) |>
+                        positionsToMoves(c, position)
                     case Kind.Bishop =>
                         getDiag(c, position) |>
-                        List.map(endPos -> MoveType.Move({prev = position, end = endPos}))
+                        positionsToMoves(c, position)
                     case Kind.Queen => 
                         (getOrtho(c, position) ++ getDiag(c, position)) |>
-                        List.map(endPos -> MoveType.Move({prev = position, end = endPos}))
-                    case Kind.King({hasMoved}) => king(c, position, hasMoved)
+                        positionsToMoves(c, position)
+                    case Kind.King => 
+                        king(c, position, firstMove != -1)
                 }  
         }
     }
 
-    def findAllMoves(color: Piece.Color): List[MoveType] \ Board = {
+    pub def findAllMoves(color: Color): List[MoveType] \ Board = {
         List.range(0,8) |> 
         List.flatMap(rank -> 
             List.range(0,8) |>
@@ -249,35 +318,51 @@ pub mod Move {
         ) |>
         List.flatMap(pos -> {
             match Board.pieceAt(pos) {
-                case Some(Piece.Piece(c, _)) if c == color =>
+                case Some(Piece.Piece(c, _, _)) if c == color =>
                     findMoves(pos)
-                case _ => Nil
+                case _ => 
+                    Nil
             }
         })
     }
 
+    pub def validMove(move: MoveType): Bool \ Board = {
+        let possibleMoves = findAllMoves(Color.White);
+        List.exists(m -> m == move, possibleMoves)
+    }
 
-    pub def findBestMove(color: Piece.Color): Option[MoveType] \ Board = {
+
+    pub def findBestMove(color: Color): Option[MoveType] \ Board = {
         let allMoves = findAllMoves(color);
 
 
         ???
     }
+
+    pub def getMovement(move: MoveType): Option[Movement] = {
+        match move {
+            case MoveType.Move(m) => Some(m)
+            case MoveType.Capture(m, _) => Some(m)
+            case MoveType.Promotion(m, _) => getMovement(m)
+            case MoveType.Castle(_) => None
+            case MoveType.EnPassant(m, _) => Some(m)
+        }
+    }
      
-    // assumes all moves are disambiguous
+    // assumes all moves are ambigous
     def notatePrev(prev: Position): String \ Board = {
         match Board.pieceAt(prev) {
-            case Some(Piece.Piece(_, Piece.Kind.Pawn(_))) => ""
-            case Some(Piece.Piece(_, k)) => "${k}"
+            case Some(Piece.Piece(_, Piece.Kind.Pawn, _)) => ""
+            case Some(Piece.Piece(_, k, _)) => "${k}"
             case None => "error"
         }
+        +
+        "${positionToString(prev)}"
     }
     // Notates a move in standard algebraic notation.
     // assumes the move is legal.
     pub def notateMove(move: MoveType): String \ Board = {
         match move {
-            case MoveType.DoubleMove({prev, end}) =>
-                "${notatePrev(prev)}${positionToString(end)}"
             case MoveType.Move({prev, end}) =>
                 "${notatePrev(prev)}${positionToString(end)}"
             case MoveType.Capture({prev, end}, _) =>
@@ -293,5 +378,50 @@ pub mod Move {
                 "${fileToString(prev#file)}x${positionToString(end)}"
         }
     }
-}
 
+    def _charIsKind(c: Char): Bool = {
+        match c {
+            case 'Q' => true
+            case 'R' => true
+            case 'B' => true
+            case 'N' => true
+            case 'K' => true
+            case _ => false
+        }
+    }
+
+    enum CaptureKind {
+        case NonCapture
+        case Capture
+        case EnPassant
+    }
+
+    def _captureKindFromChar(c: Char): Result[String, CaptureKind] = {
+        match c {
+            case 'x' => Ok(CaptureKind.Capture)
+            case 'e' => Ok(CaptureKind.EnPassant)
+            case 'n' => Ok(CaptureKind.NonCapture)
+            case _ => Err("Invalid capture kind character")
+        }
+    }
+
+    // format is e2e4 for move
+    // e2e4x for capture
+
+
+    pub def moveFromWeirdNotation(notation: String): Result[String, MoveType] = {
+        match notation {
+            case "O-O" => Ok(MoveType.Castle(CastleVariant.Short))
+            case "O-O-O" => Ok(MoveType.Castle(CastleVariant.Long))
+            case _ =>
+            {
+                forM (
+                    prev <- stringToPosition(String.slice(start =0, end =2, notation));
+                    end <- stringToPosition(String.slice(start =2, end =4, notation))
+                 ) yield {
+                    MoveType.Move({prev = prev, end = end})
+                }
+            }
+        }        
+    }
+}

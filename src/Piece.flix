@@ -1,11 +1,9 @@
-
-pub enum Piece(Piece.Color, Piece.Kind)
+pub enum Piece(Color, Piece.Kind, {firstMove = Int32})
 
 instance ToString[Piece] {
     pub def toString(p: Piece): String = {
-        use Piece.Color;
         match p {
-            case Piece.Piece(c, k) => 
+            case Piece.Piece(c, k, _) => 
                 match c {
                     case Color.White => "${k}"
                     case Color.Black => String.toLowerCase("${k}")
@@ -14,42 +12,42 @@ instance ToString[Piece] {
     }
 }
 
-pub mod Piece {
-
-    pub enum Color with Eq{
-        case White
-        case Black
+instance Eq[Piece] {
+    pub def eq(p1: Piece, p2: Piece): Bool = {
+        match (p1, p2) {
+            case (Piece.Piece(c1, k1, {firstMove=fm1}), Piece.Piece(c2, k2, {firstMove=fm2})) => 
+                (c1 == c2) and (k1 == k2) and (fm1 == fm2)
+        }
     }
+}
 
-    pub enum Kind {
-        case Pawn({hasMoved = Bool, movedTwo = Int32})
-        case Rook({hasMoved = Bool})
+pub mod Piece {
+    pub enum Kind with Eq {
+        case Pawn
+        case Rook
         case Knight
         case Bishop
         case Queen
-        case King({hasMoved = Bool})
+        case King
     }
 
     instance ToString[Kind] {
         pub def toString(k: Kind): String = match k {
-            case Kind.Pawn(_) => "P"
-            case Kind.Rook(_) => "R"
+            case Kind.Pawn => "P"
+            case Kind.Rook => "R"
             case Kind.Knight => "N"
             case Kind.Bishop => "B"
             case Kind.Queen => "Q"
-            case Kind.King(_) => "K"
+            case Kind.King => "K"
         }
     }
-
-    instance Eq[Kind] {
-        pub def eq(a: Kind, b: Kind): Bool = match (a, b) {
-            case (Kind.Pawn(_), Kind.Pawn(_)) => true
-            case (Kind.Rook(_), Kind.Rook(_)) => true
-            case (Kind.Knight, Kind.Knight) => true
-            case (Kind.Bishop, Kind.Bishop) => true
-            case (Kind.Queen, Kind.Queen) => true
-            case (Kind.King(_), Kind.King(_)) => true
-            case _ => false
+    
+    // sets the firstMove field of a piece if it has not been set yet
+    pub def setFirstMove(piece: Piece, moveNo: Int32): Piece = {
+        match piece {
+            case Piece.Piece(c, k, {firstMove = fm}) if fm == -1 => 
+                Piece.Piece(c, k, {firstMove = moveNo})
+            case _ => piece
         }
     }
 
